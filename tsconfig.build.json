@@ -1,0 +1,11 @@
+{
+  // Reuse all settings from tsconfig.json ...
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // ... but compile only src/ into dist/
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  // Tests are NOT part of the production build
+  "include": ["src"]
+}

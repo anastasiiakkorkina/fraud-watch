@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+
+    // How imports between files work in Node.js
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+
+    // Where the source files are and where compiled JS goes
+    "rootDir": ".",
+    "outDir": "dist",
+
+    // Strict type checking: catches more bugs before running the code
+    "strict": true,
+
+    // Allows "import express from 'express'" style imports
+    "esModuleInterop": true,
+
+    // Do not type-check the libraries in node_modules (faster)
+    "skipLibCheck": true,
+
+    // Load type definitions for Node.js built-ins (process, crypto, ...)
+    "types": ["node"]
+  },
+  "include": ["src", "tests"]
+}
