@@ -1,0 +1,12 @@
+node_modules/
+
+# Build output (generated from TypeScript)
+dist/
+
+.env
+
+# Logs
+*.log
+
+# macOS system files
+.DS_Store
