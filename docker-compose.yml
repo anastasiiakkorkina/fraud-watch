@@ -1,0 +1,36 @@
+# FraudWatch infrastructure: database + message queue.
+# App services (generator, detector, api) will be added later.
+
+services:
+  # ---------- PostgreSQL: stores transactions and alerts ----------
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: fraud
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fraud}   # local dev default
+      POSTGRES_DB: fraud
+    ports:
+      - "5432:5432"                                    
+    volumes:
+      - pgdata:/var/lib/postgresql/data                # keep data between restarts
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro  # create tables on first start
+    healthcheck:                                       # "is the database ready?"
+      test: ["CMD-SHELL", "pg_isready -U fraud -d fraud"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---------- Redis: message queue between generator and detector ----------
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+# Named volume managed by Docker
+volumes:
+  pgdata:
