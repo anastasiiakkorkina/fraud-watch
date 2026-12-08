@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>FraudWatch — live dashboard</title>
+  <style>
+    /* ---------- Colors (dark theme) ---------- */
+    :root { --bg:#0f1419; --card:#171e26; --line:#26313d; --text:#e6edf3; --muted:#8b98a5; --high:#f2555a; --medium:#f0a742; --ok:#3fb68b; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+
+    /* ---------- Header ---------- */
+    header { padding:20px 28px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:14px; }
+    header h1 { margin:0; font-size:20px; }
+    header span { color:var(--muted); font-size:13px; }
+    .dot { width:8px; height:8px; border-radius:50%; background:var(--ok); display:inline-block; margin-right:6px; animation:pulse 1.6s infinite; }
+    @keyframes pulse { 50% { opacity:.3; } }
+
+    /* ---------- Layout ---------- */
+    main { padding:24px 28px; display:grid; gap:20px; max-width:1400px; }
+    .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:14px; }
+    .grid { display:grid; grid-template-columns: 280px minmax(0,1fr); gap:20px; align-items:start; }
+    @media (max-width: 860px) { .grid { grid-template-columns:1fr; } }
+
+    /* ---------- Cards and tiles ---------- */
+    .tile, section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+    section { overflow:auto; }
+    .tile .label { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+    .tile .value { font-size:28px; font-weight:600; margin-top:6px; font-variant-numeric:tabular-nums; }
+    h2 { font-size:14px; margin:0 0 12px; color:var(--muted); font-weight:500; }
+
+    /* ---------- Bar chart "alerts by rule" ---------- */
+    .bar { display:flex; align-items:center; gap:10px; margin:8px 0; font-size:12px; }
+    .bar .name { width:118px; }
+    .bar .track { flex:1; background:var(--line); border-radius:4px; height:10px; }
+    .bar .fill { display:block; background:var(--medium); height:100%; border-radius:4px; }
+    .bar .n { width:50px; text-align:right; font-variant-numeric:tabular-nums; }
+
+    /* ---------- Alerts table ---------- */
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+    th { color:var(--muted); font-weight:500; }
+    td.amount { text-align:right; font-variant-numeric:tabular-nums; }
+    .sev { padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600; }
+    .sev.high { background:rgba(242,85,90,.15); color:var(--high); }
+    .sev.medium { background:rgba(240,167,66,.15); color:var(--medium); }
+    .reason { white-space:normal; color:var(--muted); min-width:180px; }
+    .empty { color:var(--muted); font-size:13px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>FraudWatch</h1>
+    <span><i class="dot"></i>live · refreshes every 3s</span>
+  </header>
+
+  <main>
+    <!-- Four number tiles -->
+    <div class="tiles">
+      <div class="tile"><div class="label">Transactions</div><div class="value" id="t-total">–</div></div>
+      <div class="tile"><div class="label">Per minute</div><div class="value" id="t-rate">–</div></div>
+      <div class="tile"><div class="label">Alerts</div><div class="value" id="t-alerts">–</div></div>
+      <div class="tile"><div class="label">Flagged</div><div class="value" id="t-flagged">–</div></div>
+    </div>
+
+    <div class="grid">
+      <!-- Left: alerts per rule -->
+      <section>
+        <h2>Alerts by rule</h2>
+        <div id="rules"><p class="empty">No alerts yet</p></div>
+      </section>
+
+      <!-- Right: latest alerts table -->
+      <section>
+        <h2>Latest alerts</h2>
+        <table>
+          <thead><tr><th>Time</th><th>Rule</th><th>Severity</th><th>Account</th><th>Country</th><th class="amount">Amount</th><th>Reason</th></tr></thead>
+          <tbody id="alerts"></tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    // --- Number and money formatting in Austrian style: 1.443 / € 9.500,00 ---
+    const fmt = new Intl.NumberFormat('de-AT');
+    const money = new Intl.NumberFormat('de-AT', { style: 'currency', currency: 'EUR' });
+
+    // --- Escape text before inserting into HTML (prevents XSS) ---
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+
+    // --- Load data from the API and redraw the page ---
+    async function refresh() {
+      try {
+        const [stats, alerts] = await Promise.all([
+          fetch('/api/stats').then((r) => r.json()),
+          fetch('/api/alerts?limit=25').then((r) => r.json()),
+        ]);
+
+        // Tiles
+        document.getElementById('t-total').textContent = fmt.format(stats.totalTransactions);
+        document.getElementById('t-rate').textContent = fmt.format(stats.transactionsLastMinute);
+        document.getElementById('t-alerts').textContent = fmt.format(stats.totalAlerts);
+        document.getElementById('t-flagged').textContent = stats.flaggedPercent + '%';
+
+        // Bar chart: the longest bar = the rule with most alerts
+        const max = Math.max(1, ...stats.alertsByRule.map((r) => r.count));
+        document.getElementById('rules').innerHTML = stats.alertsByRule.length
+          ? stats.alertsByRule.map((r) => `
+              <div class="bar"><span class="name">${esc(r.rule)}</span>
+                <span class="track"><span class="fill" style="width:${(100 * r.count / max).toFixed(1)}%"></span></span>
+                <span class="n">${fmt.format(r.count)}</span></div>`).join('')
+          : '<p class="empty">No alerts yet</p>';
+
+        // Alerts table
+        document.getElementById('alerts').innerHTML = alerts.map((a) => `
+          <tr>
+            <td>${new Date(a.createdAt).toLocaleTimeString('de-AT')}</td>
+            <td>${esc(a.rule)}</td>
+            <td><span class="sev ${esc(a.severity)}">${esc(a.severity)}</span></td>
+            <td>${esc(a.transaction.account)}</td>
+            <td>${esc(a.transaction.country)}</td>
+            <td class="amount">${money.format(a.transaction.amount)}</td>
+            <td class="reason">${esc(a.reason)}</td>
+          </tr>`).join('');
+      } catch (e) {
+        console.error('refresh failed', e);
+      }
+    }
+
+    // --- Load once now, then every 3 seconds ---
+    refresh();
+    setInterval(refresh, 3000);
+  </script>
+</body>
+</html>

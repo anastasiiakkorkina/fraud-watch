@@ -2,6 +2,8 @@
 
 Real-time fraud detection for bank transactions — a learning project on Docker, event streaming and CI/CD.
 
+![FraudWatch live dashboard](docs/images/dashboard.png)
+
 ## Overview
 
 FraudWatch simulates a stream of bank transactions and checks each one against a set of fraud rules.
@@ -29,6 +31,8 @@ All thresholds are defined in one place (`defaultRuleConfig` in [`src/detector/r
 - **Exact money type.** Amounts are stored as `NUMERIC(12,2)`, not floating point.
 - **Masked account numbers in logs** (`AT07 **** **** 3369`) — full IBANs are personal data and do not belong in logs.
 - **Configuration via environment variables** with local defaults, so the same code runs on a laptop and in containers.
+- **Masked account numbers in the API** — responses never contain a full IBAN, only the masked form.
+- **Generic error responses** — the API logs error details on the server and returns only `internal error` to the client.
 - **Graceful shutdown** on `SIGINT` / `SIGTERM`: connections are closed cleanly.
 
 ## Synthetic data
@@ -38,6 +42,30 @@ No real customer data is used. The generator creates:
 - customer accounts with **valid Austrian IBANs** (ISO 13616 check digits),
 - mostly ordinary payments (groceries, transport, restaurants, ...) with realistic amounts,
 - occasionally a **suspicious pattern** — a large transfer, a burst of payments, a payment from a distant country, or structured deposits — so the detector can be verified end to end.
+
+## Architecture
+
+```
+generator ──XADD──▶ Redis Stream ──XREADGROUP──▶ detector ──▶ PostgreSQL ◀── api ◀── dashboard (browser)
+                    (transactions)               (rules, XACK)  (transactions, alerts)   (Express)
+```
+
+| Service     | Role |
+|-------------|------|
+| `generator` | creates synthetic transactions and publishes them to the Redis Stream |
+| `detector`  | reads the stream in a consumer group, applies the fraud rules, stores transactions and alerts, acknowledges the message |
+| `api`       | read-only HTTP API over PostgreSQL and a live dashboard |
+
+### API endpoints
+
+| Endpoint                         | Returns |
+|----------------------------------|---------|
+| `GET /health`                    | `{"status":"ok"}`, or `503` if the database is unreachable |
+| `GET /api/stats`                 | totals, share of flagged transactions, transactions in the last minute, alerts per rule |
+| `GET /api/alerts?limit=50`       | latest alerts with their transaction |
+| `GET /api/transactions?limit=50` | latest transactions with a `flagged` flag |
+
+`limit` accepts whole numbers from 1 to 200 (default 50).
 
 ## Project structure
 
@@ -51,9 +79,13 @@ src/
 │   ├── index.ts       # detector service: reads the Redis Stream (consumer group), evaluates, stores, XACK
 │   ├── rules.ts       # fraud rules (pure functions)
 │   └── types.ts       # Transaction and Alert data types
-└── generator/
-    ├── index.ts       # generator service: publishes synthetic transactions to the Redis Stream
-    └── fake.ts        # synthetic transaction generator
+├── generator/
+│   ├── index.ts       # generator service: publishes synthetic transactions to the Redis Stream
+│   └── fake.ts        # synthetic transaction generator
+└── api/
+    ├── index.ts       # API service (Express): /health, /api/stats, /api/alerts, /api/transactions
+    └── public/
+        └── index.html # live dashboard, refreshes every 3 seconds
 tests/
 ├── iban.test.ts
 ├── rules.test.ts
@@ -78,11 +110,12 @@ docker compose up -d        # start PostgreSQL and Redis
 docker compose ps           # wait until both are (healthy)
 ```
 
-Then start the services in two terminals:
+Then start the services in three terminals:
 
 ```bash
 npm run dev:detector        # terminal 1
 npm run dev:generator       # terminal 2
+npm run dev:api             # terminal 3 — dashboard at http://localhost:3000
 ```
 
 The generator publishes transactions and occasionally injects a suspicious pattern:
@@ -111,7 +144,7 @@ Stop everything with `Ctrl + C` and `docker compose down` (add `-v` to delete th
 
 ## Tech stack
 
-TypeScript · Node.js · Vitest · Redis Streams · PostgreSQL · Docker · GitHub Actions
+TypeScript · Node.js · Express · Vitest · Redis Streams · PostgreSQL · Docker · GitHub Actions
 
 ## License
 
