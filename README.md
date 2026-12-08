@@ -3,6 +3,7 @@
 Real-time fraud detection for bank transactions — a learning project on Docker, event streaming and CI/CD.
 
 ![FraudWatch live dashboard](docs/images/dashboard.png)
+[![CI](https://github.com/anastasiiakkorkina/fraud-watch/actions/workflows/ci.yml/badge.svg)](https://github.com/anastasiiakkorkina/fraud-watch/actions/workflows/ci.yml)
 
 ## Overview
 

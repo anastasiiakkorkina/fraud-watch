@@ -1,0 +1,41 @@
+# CI pipeline: runs on every push to main and on every Pull Request.
+name: CI
+
+# ---------- When to run ----------
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# ---------- If a newer commit arrives, cancel the outdated run ----------
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# ---------- Least privilege: the workflow can only read the code ----------
+permissions:
+  contents: read
+
+jobs:
+  # ---------- Job 1: fast feedback - types and unit tests ----------
+  test:
+    name: Typecheck & unit tests
+    runs-on: ubuntu-latest           # a fresh Linux virtual machine from GitHub
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22 (same version as in the Dockerfile)
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm                 # reuse downloaded packages between runs
+
+      - name: Install dependencies (exact versions from package-lock.json)
+        run: npm ci
+
+      - name: Check TypeScript types
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
