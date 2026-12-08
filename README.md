@@ -20,6 +20,17 @@ The detection logic is implemented as **pure functions**: they take a transactio
 
 All thresholds are defined in one place (`defaultRuleConfig` in [`src/detector/rules.ts`](src/detector/rules.ts)).
 
+## Design decisions
+
+- **Redis Streams with a consumer group instead of Pub/Sub.** A message is acknowledged (`XACK`) only after it has been stored. If the detector or the database fails, unacknowledged messages stay in Redis and are processed after a restart — no transaction is lost. This was verified in practice: during a database connection error, all pending transactions were processed once the connection was fixed.
+- **Idempotent writes.** `ON CONFLICT (id) DO NOTHING` makes re-processing the same message harmless (*at-least-once delivery + idempotency*).
+- **Atomic storage.** A transaction and its alerts are saved in one database transaction (`BEGIN` / `COMMIT` / `ROLLBACK`).
+- **Parameterized SQL queries** (`$1, $2, ...`) — values are never concatenated into SQL, which prevents SQL injection.
+- **Exact money type.** Amounts are stored as `NUMERIC(12,2)`, not floating point.
+- **Masked account numbers in logs** (`AT07 **** **** 3369`) — full IBANs are personal data and do not belong in logs.
+- **Configuration via environment variables** with local defaults, so the same code runs on a laptop and in containers.
+- **Graceful shutdown** on `SIGINT` / `SIGTERM`: connections are closed cleanly.
+
 ## Synthetic data
 
 No real customer data is used. The generator creates:
@@ -33,17 +44,25 @@ No real customer data is used. The generator creates:
 ```
 src/
 ├── shared/
-│   ├── iban.ts        # IBAN validation, generation and masking
-│   
+│   ├── config.ts      # settings from environment variables (with local defaults)
+│   ├── db.ts          # PostgreSQL pool, account history query, atomic save of transaction + alerts
+│   └── iban.ts        # IBAN validation, generation and masking
 ├── detector/
-│   └── rules.ts       # fraud rules (pure functions)
-    └── types.ts       # Transaction and Alert data types
+│   ├── index.ts       # detector service: reads the Redis Stream (consumer group), evaluates, stores, XACK
+│   ├── rules.ts       # fraud rules (pure functions)
+│   └── types.ts       # Transaction and Alert data types
 └── generator/
+    ├── index.ts       # generator service: publishes synthetic transactions to the Redis Stream
     └── fake.ts        # synthetic transaction generator
 tests/
 ├── iban.test.ts
 ├── rules.test.ts
 └── generator.test.ts  # generator + rules together: every injected pattern must be detected
+db/
+└── init.sql           # PostgreSQL schema (transactions, alerts, indexes), runs on first start
+docs/
+└── images/            # screenshots of the running services
+docker-compose.yml     # PostgreSQL and Redis for local development
 ```
 
 ## Development
@@ -54,9 +73,41 @@ Requirements: Node.js 22+
 npm install          # install dependencies
 npm test             # run unit tests
 npm run typecheck    # check TypeScript types
+
+docker compose up -d        # start PostgreSQL and Redis
+docker compose ps           # wait until both are (healthy)
+```
+
+Then start the services in two terminals:
+
+```bash
+npm run dev:detector        # terminal 1
+npm run dev:generator       # terminal 2
+```
+
+The generator publishes transactions and occasionally injects a suspicious pattern:
+
+![Generator output](docs/images/generator_output.png)
+
+The detector reads them from the stream and raises alerts for the same accounts (e.g. the `large` pattern for `AT80 **** **** 7862` becomes a `LARGE_AMOUNT` alert, the `burst` for `AT34 **** **** 1191` becomes `HIGH_VELOCITY`):
+
+![Detector output](docs/images/detector_output.png)
+
+Inspect the results in the database:
+
+```bash
+docker compose exec postgres psql -U fraud -d fraud
+```
+
+```sql
+SELECT a.rule, a.severity, t.account_iban, t.amount, t.country
+FROM alerts a JOIN transactions t ON t.id = a.transaction_id
+ORDER BY a.created_at DESC LIMIT 10;
 ```
 
 Tests use a **seeded random generator**, so results are identical on every run.
+
+Stop everything with `Ctrl + C` and `docker compose down` (add `-v` to delete the data).
 
 ## Tech stack
 

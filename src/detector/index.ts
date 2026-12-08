@@ -3,6 +3,7 @@ import { config } from '../shared/config';
 import { getHistory, pool, saveResult } from '../shared/db';
 import type { Transaction } from './types';
 import { evaluate } from './rules';
+import { maskIban } from '../shared/iban';
 
 const redis = new Redis(config.redisUrl);
 let running = true;
@@ -40,7 +41,8 @@ async function handle(id: string, fields: string[]): Promise<void> {
     alerted++;
     // [detector] ALERT ${alerts.map((a) means that we are logging the rules that triggered alerts for this transaction. 
     // We map over the alerts array to extract the rule names and join them with a comma for better readability in the log message.
-    console.log(`[detector] ALERT ${alerts.map((a) => a.rule).join(', ')} -> tx ${tx.id}`);
+        console.log(`[detector] ALERT ${alerts.map((a) => a.rule).join(', ')} -> 
+        ${maskIban(tx.accountIban)}, ${tx.amount} EUR, ${tx.country}`);
   }
 }
 

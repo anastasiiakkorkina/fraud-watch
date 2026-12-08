@@ -1,6 +1,7 @@
 import { Redis } from 'ioredis';
 import { config } from '../shared/config';
 import { createAccounts, generate } from './fake';
+import { maskIban } from '../shared/iban';
 
 const redis = new Redis(config.redisUrl);
 const accounts = createAccounts(config.accountCount);
@@ -18,7 +19,7 @@ async function tick(): Promise<void> {
   }
   if (scenario !== 'normal') {
     console.log(`[generator] injected "${scenario}" pattern (${transactions.length} tx) 
-        for ${transactions[0].accountIban}`);
+        for ${maskIban(transactions[0].accountIban)}`);
   }
 }
 
