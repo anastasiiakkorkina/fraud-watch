@@ -1,41 +1,116 @@
-# CI pipeline: runs on every push to main and on every Pull Request.
+# CI/CD pipeline
+#   test -> integration ─┐
+#        -> security    ─┴-> publish (main only)
 name: CI
 
-# ---------- When to run ----------
 on:
   push:
     branches: [main]
   pull_request:
 
-# ---------- If a newer commit arrives, cancel the outdated run ----------
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# ---------- Least privilege: the workflow can only read the code ----------
+# Least privilege by default; jobs ask for more only if needed
 permissions:
   contents: read
 
 jobs:
-  # ---------- Job 1: fast feedback - types and unit tests ----------
+  # ---------- 1. Fast feedback: types + unit tests ----------
   test:
     name: Typecheck & unit tests
-    runs-on: ubuntu-latest           # a fresh Linux virtual machine from GitHub
+    runs-on: ubuntu-latest
     steps:
-      - name: Check out the code
-        uses: actions/checkout@v6
-
-      - name: Set up Node.js 22 (same version as in the Dockerfile)
-        uses: actions/setup-node@v6
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
-          cache: npm                 # reuse downloaded packages between runs
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
 
-      - name: Install dependencies (exact versions from package-lock.json)
-        run: npm ci
+  # ---------- 2. Start the WHOLE system and check it really works ----------
+  integration:
+    name: Integration test (docker compose)
+    needs: test                        # only if unit tests passed
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
 
-      - name: Check TypeScript types
-        run: npm run typecheck
+      - name: Build and start all services
+        # --wait: return only when services are running / healthy
+        run: docker compose up -d --build --wait
 
-      - name: Run unit tests
-        run: npm test
+      - name: Check health endpoint
+        run: curl --fail --silent http://localhost:3000/health
+
+      - name: Wait until transactions are processed and alerts are raised
+        run: |
+          for i in $(seq 1 30); do
+            STATS=$(curl --fail --silent http://localhost:3000/api/stats)
+            echo "$STATS"
+            if echo "$STATS" | jq -e '.totalTransactions > 0 and .totalAlerts > 0' > /dev/null; then
+              echo "✅ System works end to end"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "❌ No alerts after 90 seconds"
+          exit 1
+
+      - name: Show logs if something failed
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop everything
+        if: always()
+        run: docker compose down -v
+
+  # ---------- 3. Scan the Docker image for known vulnerabilities ----------
+  security-scan:
+    name: Image vulnerability scan (Trivy)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build image
+        run: docker build -t fraud-watch:ci .
+
+      - name: Scan with Trivy (pinned version, fail on fixable HIGH/CRITICAL)
+        # Pinned to an exact version, never "latest":
+        # in March 2026 the "latest" Trivy image was briefly replaced by malware (CVE-2026-33634).
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.77.0 image \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            fraud-watch:ci
+
+  # ---------- 4. Publish the image (only from main, only if everything passed) ----------
+  publish:
+    name: Publish image to GHCR
+    needs: [integration, security-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write                  # needed to push to GitHub Container Registry
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Log in to GitHub Container Registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: "Build and push (tags: latest + short commit SHA)"
+        run: |
+          IMAGE=ghcr.io/$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          SHORT_SHA=${GITHUB_SHA::7}
+          docker build -t "$IMAGE:latest" -t "$IMAGE:$SHORT_SHA" .
+          docker push "$IMAGE:latest"
+          docker push "$IMAGE:$SHORT_SHA"
+          echo "Published $IMAGE:$SHORT_SHA"
