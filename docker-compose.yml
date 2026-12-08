@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fraud}   # local dev default
       POSTGRES_DB: fraud
     ports:
-      - "5432:5432"                                    
+      - "5433:5432"                                    
     volumes:
       - pgdata:/var/lib/postgresql/data                # keep data between restarts
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro  # create tables on first start
