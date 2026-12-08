@@ -1,0 +1,9 @@
+# Files Docker should NOT send into the build 
+node_modules
+dist
+tests
+docs
+.git
+.github
+*.md
+.env

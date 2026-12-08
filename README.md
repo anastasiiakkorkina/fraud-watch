@@ -94,10 +94,75 @@ db/
 └── init.sql           # PostgreSQL schema (transactions, alerts, indexes), runs on first start
 docs/
 └── images/            # screenshots of the running services
-docker-compose.yml     # PostgreSQL and Redis for local development
+Dockerfile             # multi-stage build: deps → TypeScript build → small runtime image (non-root)
+.dockerignore          
+docker-compose.yml     # whole system: postgres, redis, detector, generator, api
+.env.example         
+tsconfig.json          
+tsconfig.build.json    
 ```
 
-## Development
+## Run with Docker
+
+Requirements: Docker with Docker Compose.
+
+The whole system — PostgreSQL, Redis, detector, generator and API — runs from a single `docker-compose.yml`. All three app services use the same image (`fraud-watch:local`), built from the `Dockerfile`.
+
+### 1. Configure
+
+```bash
+cp .env.example .env   # then set your own POSTGRES_PASSWORD
+```
+
+| Variable            | Default  | Meaning |
+|---------------------|----------|---------|
+| `POSTGRES_PASSWORD` | `fraud`  | password of the `fraud` database user |
+| `TX_PER_SECOND`     | `2`      | how many transactions the generator publishes per second |
+| `SUSPICIOUS_RATE`   | `0.08`   | share of suspicious patterns (0–1) |
+
+### 2. Start
+
+```bash
+docker compose up --build -d   # build the image and start all services in the background
+docker compose ps              # wait until postgres, redis and api are (healthy)
+```
+
+Dashboard: <http://localhost:3000>
+
+### Everyday commands
+
+```bash
+docker compose logs -f detector     # follow the logs of one service (detector, generator, api, ...)
+docker compose logs -f              # follow the logs of all services
+docker compose restart generator    # restart one service
+docker compose stop                 # stop containers, keep them and the data
+docker compose start                # start stopped containers again
+docker compose up --build -d        # rebuild and restart after a code change
+docker compose exec postgres psql -U fraud -d fraud   # open a SQL shell
+```
+
+### Stop and clean up
+
+```bash
+docker compose down        # stop and remove containers — the database data is kept
+docker compose down -v     # also delete the volume (pgdata) — all transactions and alerts are lost
+docker compose down -v --rmi local   # additionally remove the built fraud-watch:local image
+```
+
+### Changing the database password
+
+PostgreSQL reads `POSTGRES_PASSWORD` and runs `db/init.sql` **only on the first start**, when the `pgdata` volume is empty. If you change the password in `.env` later, the existing database still has the old one and the services fail with `password authentication failed`.
+
+To apply the new password, recreate the database (this **deletes all stored data**):
+
+```bash
+docker compose down -v           # remove containers and the old database volume
+docker compose up --build -d     # create a fresh database with the new password
+```
+
+The same applies to changes in `db/init.sql`.
+
+## Local development
 
 Requirements: Node.js 22+
 
@@ -105,9 +170,18 @@ Requirements: Node.js 22+
 npm install          # install dependencies
 npm test             # run unit tests
 npm run typecheck    # check TypeScript types
+npm run build        # compile TypeScript into dist/
 
-docker compose up -d        # start PostgreSQL and Redis
-docker compose ps           # wait until both are (healthy)
+docker compose up -d postgres redis   # start only PostgreSQL and Redis
+docker compose ps                     # wait until both are (healthy)
+```
+
+Start only `postgres` and `redis` here: if the app containers are running too, the API port 3000 is already taken and two generators would publish at the same time (stop them with `docker compose stop detector generator api`).
+
+Locally the services connect to `localhost:5433` (PostgreSQL) and `localhost:6379` (Redis) with the default password `fraud`. If you set a different `POSTGRES_PASSWORD`, pass it via `DATABASE_URL`:
+
+```bash
+export DATABASE_URL=postgres://fraud:<your-password>@localhost:5433/fraud
 ```
 
 Then start the services in three terminals:
@@ -140,7 +214,7 @@ ORDER BY a.created_at DESC LIMIT 10;
 
 Tests use a **seeded random generator**, so results are identical on every run.
 
-Stop everything with `Ctrl + C` and `docker compose down` (add `-v` to delete the data).
+Stop the services with `Ctrl + C` and the containers with `docker compose down` (add `-v` to delete the data).
 
 ## Tech stack
 
